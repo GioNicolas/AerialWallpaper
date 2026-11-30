@@ -25,6 +25,7 @@ DEFINE_GUID(CLSID_AerialTap, 0x8993d2bb, 0x4b25, 0x434c, 0xbc, 0x54, 0xef, 0x2b,
 #define WM_APP_TB_CLEAR  (WM_APP + 1)
 #define WM_APP_TB_NORMAL (WM_APP + 2)
 #define WM_APP_TB_APPLY  (WM_APP + 3)
+#define TIMER_RESCAN     1                // sem alvos ainda: percorre a árvore de novo
 
 static HMODULE gMod;
 static wchar_t gLogPath[MAX_PATH];
@@ -58,10 +59,32 @@ static struct {
     std::unordered_map<InstanceHandle, InstanceHandle> parent;   // pai de cada elemento (para achar o TaskbarFrame)
     std::vector<InstanceHandle> frames;   // Taskbar.TaskbarFrame
     std::vector<Target> targets;          // BackgroundFill/BackgroundStroke dentro de um TaskbarFrame
+    // Nome certo, mas ainda sem ligação conhecida com um TaskbarFrame. No logon o módulo pode entrar
+    // quando a moldura existe mas o conteúdo dela ainda está sendo montado, e os elementos podem
+    // chegar antes dos pais; são reavaliados a cada elemento novo.
+    std::vector<Target> pending;
     unsigned opacityIndex = ~0u;
     bool clear = true;                // estado desejado
+    bool skipFirst = false;           // teste: ignora os alvos da 1ª varredura (simula a corrida do logon)
+    int pass = 0;                     // varreduras feitas (AdviseVisualTreeChange)
+    int rescans = 0;
+    volatile LONG advising = 0;
+    struct TreeCb* cb = nullptr;
     HWND wnd = nullptr;
 } T;
+
+static bool Has(const std::vector<Target>& v, InstanceHandle h) {
+    for (auto& t : v) if (t.h == h) return true;
+    return false;
+}
+static void Erase(std::vector<Target>& v, InstanceHandle h) {
+    for (size_t i = 0; i < v.size(); i++) if (v[i].h == h) { v.erase(v.begin() + i); return; }
+}
+static int TargetsHere() {
+    DWORD me = GetCurrentThreadId(); int n = 0;
+    for (auto& t : T.targets) if (t.tid == me) n++;
+    return n;
+}
 
 static InstanceHandle ParentOf(InstanceHandle h) {
     auto it = T.parent.find(h);
@@ -117,11 +140,22 @@ static void ApplyAll() {
     Log("aparência: %s (%d elementos)", T.clear ? "transparente" : "padrão", n);
 }
 
+static void Readvise();
 static LRESULT CALLBACK MsgProc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
     switch (m) {
     case WM_APP_TB_CLEAR:  if (!T.clear) { T.clear = true; ApplyAll(); } return 0;
     case WM_APP_TB_NORMAL: if (T.clear) { T.clear = false; ApplyAll(); } return 0;
     case WM_APP_TB_APPLY:  ApplyAll(); return 0;
+    case WM_TIMER:
+        if (wp == TIMER_RESCAN) {
+            if (TargetsHere() >= 2 || T.frames.empty()) { KillTimer(w, TIMER_RESCAN); return 0; }
+            if (!T.advising && T.rescans < 120) {   // até 2 min
+                T.rescans++;
+                Log("moldura sem alvos: percorrendo a árvore de novo (%d)", T.rescans);
+                Readvise();
+            }
+        }
+        return 0;
     }
     return DefWindowProcW(w, m, wp, lp);
 }
@@ -132,6 +166,31 @@ static void EnsureWindow() {
     RegisterClassW(&wc);
     T.wnd = CreateWindowExW(0, wc.lpszClassName, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, gMod, nullptr);
     Log("janela de controle %p na thread da barra", T.wnd);
+}
+
+// Rede de segurança: enquanto houver moldura sem os dois alvos, confere a cada 1 s.
+static void ArmRescan() {
+    if (T.wnd && !T.frames.empty() && TargetsHere() < 2) SetTimer(T.wnd, TIMER_RESCAN, 1000, nullptr);
+}
+
+static void Adopt(InstanceHandle h, const wchar_t* name, const char* how) {
+    if (Has(T.targets, h)) return;
+    T.targets.push_back({ h, GetCurrentThreadId() });
+    char n[64]; Utf8(name, n, sizeof n);
+    Log("alvo %s %llx%s", n, (unsigned long long)h, how);
+    ApplyOne(h);
+}
+static void ResolvePending() {
+    DWORD me = GetCurrentThreadId();
+    for (size_t i = 0; i < T.pending.size(); ) {
+        Target p = T.pending[i];
+        if (p.tid == me && UnderFrame(ParentOf(p.h))) {
+            T.pending.erase(T.pending.begin() + i);
+            T.targets.push_back(p);
+            Log("alvo %llx ligado à moldura depois (pendente)", (unsigned long long)p.h);
+            ApplyOne(p.h);
+        } else i++;
+    }
 }
 
 // ---------------------------------------------------------------- callback da árvore
@@ -156,20 +215,28 @@ struct TreeCb final : IVisualTreeServiceCallback2 {
         }
         if (mt == Add) {
             T.parent[el.Handle] = rel.Parent;
+            bool isTarget = !wcscmp(name, L"BackgroundFill") || !wcscmp(name, L"BackgroundStroke");
             if (!wcscmp(type, L"Taskbar.TaskbarFrame")) {
-                T.frames.push_back(el.Handle);
-                EnsureWindow();
-                Log("TaskbarFrame %llx", (unsigned long long)el.Handle);
-            } else if ((!wcscmp(name, L"BackgroundFill") || !wcscmp(name, L"BackgroundStroke")) && UnderFrame(rel.Parent)) {
-                T.targets.push_back({ el.Handle, GetCurrentThreadId() });
-                char n[64]; Utf8(name, n, sizeof n);
-                Log("alvo %s %llx", n, (unsigned long long)el.Handle);
-                ApplyOne(el.Handle);
+                bool known = false; for (auto f : T.frames) if (f == el.Handle) known = true;
+                if (!known) {
+                    T.frames.push_back(el.Handle);
+                    EnsureWindow();
+                    Log("TaskbarFrame %llx", (unsigned long long)el.Handle);
+                }
+                ArmRescan();
+            } else if (isTarget && T.skipFirst && T.pass == 1) {
+                // teste: finge que a 1ª varredura não viu os alvos
+            } else if (isTarget && !Has(T.targets, el.Handle)) {
+                if (UnderFrame(rel.Parent)) { Erase(T.pending, el.Handle); Adopt(el.Handle, name, ""); }
+                else if (!Has(T.pending, el.Handle)) T.pending.push_back({ el.Handle, GetCurrentThreadId() });
             }
+            if (!T.pending.empty()) ResolvePending();
         } else {
             T.parent.erase(el.Handle);
             for (size_t i = 0; i < T.frames.size(); i++) if (T.frames[i] == el.Handle) { T.frames.erase(T.frames.begin() + i); break; }
-            for (size_t i = 0; i < T.targets.size(); i++) if (T.targets[i].h == el.Handle) { T.targets.erase(T.targets.begin() + i); break; }
+            bool wasTarget = Has(T.targets, el.Handle);
+            Erase(T.targets, el.Handle); Erase(T.pending, el.Handle);
+            if (wasTarget) ArmRescan();   // a barra pode estar sendo refeita; confere se os novos chegam
         }
         SysFreeString(el.Type); SysFreeString(el.Name);
         SysFreeString(el.SrcInfo.FileName); SysFreeString(el.SrcInfo.Hash);
@@ -178,10 +245,22 @@ struct TreeCb final : IVisualTreeServiceCallback2 {
     STDMETHODIMP OnElementStateChanged(InstanceHandle, VisualElementState, LPCWSTR) override { return S_OK; }
 };
 
+// AdviseVisualTreeChange percorre a árvore inteira (chamando o callback na thread da UI) e depois
+// segue avisando as mudanças. Não pode ser chamado na thread da UI (trava), por isso roda à parte.
+// Uma nova varredura = Unadvise + Advise com o mesmo callback.
 static DWORD WINAPI AdviseThread(void*) {
-    HRESULT hr = T.vts->AdviseVisualTreeChange(new TreeCb());
-    Log("AdviseVisualTreeChange hr=0x%08lx", hr);
+    if (!T.cb) T.cb = new TreeCb();
+    else { HRESULT u = T.vts->UnadviseVisualTreeChange(T.cb); if (FAILED(u)) Log("Unadvise hr=0x%08lx", u); }
+    T.pass++;
+    HRESULT hr = T.vts->AdviseVisualTreeChange(T.cb);
+    Log("AdviseVisualTreeChange hr=0x%08lx (varredura %d)", hr, T.pass);
+    InterlockedExchange(&T.advising, 0);
     return 0;
+}
+static void Readvise() {
+    if (InterlockedCompareExchange(&T.advising, 1, 0)) return;
+    if (HANDLE t = CreateThread(nullptr, 0, AdviseThread, nullptr, 0, nullptr)) CloseHandle(t);
+    else InterlockedExchange(&T.advising, 0);
 }
 
 // ---------------------------------------------------------------- objeto TAP (IObjectWithSite)
@@ -203,13 +282,12 @@ struct Tap final : IObjectWithSite {
         if (T.diag && SUCCEEDED(T.diag->GetInitializationData(&data)) && data) {
             T.discovery = wcsstr(data, L"discovery") != nullptr;
             if (wcsstr(data, L"normal")) T.clear = false;
+            if (wcsstr(data, L"skipfirst")) T.skipFirst = true;
             SysFreeString(data);
         }
-        Log("SetSite hr=0x%08lx discovery=%d estado=%s", hr, T.discovery, T.clear ? "transparente" : "padrão");
+        Log("SetSite hr=0x%08lx discovery=%d estado=%s%s", hr, T.discovery, T.clear ? "transparente" : "padrão", T.skipFirst ? " (teste skipfirst)" : "");
         if (FAILED(hr)) return hr;
-        // AdviseVisualTreeChange percorre a árvore e chama o callback na thread da UI; chamá-lo
-        // de dentro de SetSite trava, por isso vai numa thread à parte.
-        if (HANDLE t = CreateThread(nullptr, 0, AdviseThread, nullptr, 0, nullptr)) CloseHandle(t);
+        Readvise();   // chamar Advise dentro de SetSite trava
         return S_OK;
     }
     STDMETHODIMP GetSite(REFIID riid, void** ppv) override {
