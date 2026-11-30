@@ -1,0 +1,8 @@
+# build output
+*.exe
+*.dll
+*.o
+# runtime
+logs/
+media/*
+!media/README.md

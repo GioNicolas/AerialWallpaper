@@ -1,0 +1,4 @@
+LIBRARY AerialTaskbar
+EXPORTS
+    DllGetClassObject PRIVATE
+    DllCanUnloadNow PRIVATE

@@ -1,0 +1,55 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    env:
+      LLVM_MINGW: llvm-mingw-20261117-ucrt-x86_64
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: llvm-mingw
+        shell: bash
+        run: |
+          curl -sSfL -o llvm-mingw.zip "https://github.com/mstorsjo/llvm-mingw/releases/download/20261117/$LLVM_MINGW.zip"
+          unzip -q llvm-mingw.zip -d "$RUNNER_TEMP"
+          rm llvm-mingw.zip
+
+      - name: build
+        shell: bash
+        run: CXX="$RUNNER_TEMP/$LLVM_MINGW/bin/x86_64-w64-mingw32-clang++" sh build.sh
+
+      - name: package
+        shell: bash
+        run: |
+          mkdir -p dist/AerialWallpaper/tools dist/AerialWallpaper/media
+          cp AerialWallpaper.exe AerialTaskbar.dll aerial.ini README.md LICENSE dist/AerialWallpaper/
+          cp -r setup dist/AerialWallpaper/
+          cp tools/FlashProbe.exe tools/*.ps1 tools/*.py dist/AerialWallpaper/tools/
+          cp media/README.md dist/AerialWallpaper/media/
+          (cd dist && 7z a -bd ../AerialWallpaper.zip AerialWallpaper > /dev/null)
+          sha256sum AerialWallpaper.zip AerialWallpaper.exe AerialTaskbar.dll | tee SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AerialWallpaper
+          path: |
+            AerialWallpaper.zip
+            SHA256SUMS.txt
+
+      - name: release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" AerialWallpaper.zip SHA256SUMS.txt --title "$GITHUB_REF_NAME" --generate-notes
