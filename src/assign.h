@@ -30,13 +30,17 @@ inline bool SamePath(const std::wstring& a, const std::wstring& b) {
     return CompareStringOrdinal(a.c_str(), -1, b.c_str(), -1, TRUE) == CSTR_EQUAL;
 }
 
+inline bool HasPath(const std::vector<std::wstring>& list, const std::wstring& path) {
+    for (const std::wstring& p : list)
+        if (SamePath(p, path)) return true;
+    return false;
+}
+
 // Vídeo de um slot. Sem vídeo próprio, ou com ele em "failed" (ausente ou com erro), usa o principal.
 inline std::wstring VideoForSlot(const wchar_t (&video)[kMaxSlots][MAX_PATH], int slot,
                                  const std::vector<std::wstring>& failed) {
     if (!video[slot][0]) return video[0];
-    for (const std::wstring& f : failed)
-        if (SamePath(f, video[slot])) return video[0];
-    return video[slot];
+    return HasPath(failed, video[slot]) ? video[0] : video[slot];
 }
 
 // Quais players estão cobertos: playerOf[i] é o player do monitor i (-1 = nenhum) e covered[i] diz se
@@ -47,6 +51,19 @@ inline std::vector<bool> CoveredPlayers(const std::vector<int>& playerOf, const 
     for (size_t i = 0; i < playerOf.size(); i++)
         if (playerOf[i] >= 0 && !covered[i]) r[playerOf[i]] = false;
     return r;
+}
+
+// Todos os players com o 1º quadro pronto? Só então a janela pode entrar no Explorer.
+inline bool AllReady(const std::vector<bool>& ready) {
+    for (bool r : ready) if (!r) return false;
+    return !ready.empty();
+}
+
+// Player que o monitor mostra agora: o dele (own; -1 = nenhum) ou, enquanto ele carrega, o principal
+// (índice 0), para o monitor nunca ficar descoberto. -1 = nenhum dos dois está pronto.
+inline int ShownPlayer(int own, const std::vector<bool>& ready) {
+    if (own >= 0 && ready[own]) return own;
+    return !ready.empty() && ready[0] ? 0 : -1;
 }
 
 // Índice do player de cada monitor: caminhos iguais compartilham um player.

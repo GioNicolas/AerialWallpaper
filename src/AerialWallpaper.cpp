@@ -57,7 +57,7 @@ DEFINE_GUID(kGuidPowerSavingStatus,   0xe00958c0, 0xc213, 0x4ace, 0xac, 0x77, 0x
 DEFINE_GUID(kGuidAcDcPowerSource,     0x5d3e9a59, 0xe9d5, 0x4b00, 0xa6, 0xbd, 0xff, 0x34, 0xff, 0x51, 0x65, 0x48);
 
 // ---------------------------------------------------------------- mensagens / timers
-enum : UINT { WM_APP_ME_EVENT = WM_APP + 1, WM_APP_DEVICE_LOST, WM_APP_TB_READY };
+enum : UINT { WM_APP_ME_EVENT = WM_APP + 1, WM_APP_DEVICE_LOST, WM_APP_TB_READY, WM_APP_START_EXTRAS };
 // mensagens aceitas pela janela de controle do módulo da barra (AerialTaskbar.dll, dentro do Explorer)
 enum : UINT { WM_TAP_CLEAR = WM_APP + 1, WM_TAP_NORMAL = WM_APP + 2 };
 enum : UINT_PTR {
@@ -76,9 +76,9 @@ enum : UINT_PTR {
     T_FIRSTFRAME,      // nova tentativa de obter o 1º quadro válido
     T_BRIDGE_OFF,      // remove a janela-ponte depois que a superfície no Progman já está na tela
     T_TASKVIEW,        // reavalia se a Visão de Tarefas está aberta
-    T_EXTRAS_LIMIT,    // fim da espera pelos vídeos dos outros monitores
+    T_LOAD_LIMIT,      // vídeo extra que não entregou o 1º quadro a tempo
 };
-constexpr UINT kExtrasLimitMs = 2000;   // quanto o vídeo principal, já pronto, espera pelos demais
+constexpr UINT kLoadLimitMs = 10000;   // no boot real, abrir um vídeo sem aquecimento leva ~3,5 s
 
 static const wchar_t* kCtlClass   = L"AerialWallpaper.Controller";
 static const wchar_t* kChildClass = L"AerialWallpaper.Surface";
@@ -100,7 +100,7 @@ struct Config {
 
 // ---------------------------------------------------------------- player (um por arquivo de vídeo)
 struct Player {
-    UINT id = 0;                       // novo a cada Media Engine, nunca reutilizado: identifica eventos e timers
+    UINT id = 0;                       // muda quando o engine é encerrado, nunca reutilizado: identifica eventos e timers
     std::wstring path;
     ComPtr<IMFMediaEngine> me;
     ComPtr<IMFMediaEngineEx> mex;
@@ -135,7 +135,7 @@ static struct App {
     ComPtr<ID3D11Device> d3d;
     ComPtr<IMFDXGIDeviceManager> dxgiMgr;
     UINT resetToken = 0;
-    std::vector<std::unique_ptr<Player>> players;   // só a thread principal acessa
+    std::vector<std::unique_ptr<Player>> players;   // [0] = principal; só a thread principal acessa
     UINT lastPlayerId = 0;
     std::vector<std::wstring> failedVideos;         // vídeos extras ausentes ou com erro: usam o principal
 
@@ -150,7 +150,6 @@ static struct App {
     HWND bridge = nullptr;     // janela-ponte de fundo usada só no logon, antes do Explorer
 
     // estado
-    bool waitExtras = false;    // principal pronto, esperando o 1º quadro dos demais (até kExtrasLimitMs)
     bool attached = false;
     bool inputDesk = false;     // desktop "Default" é o desktop de entrada (LogonUI fora)
     bool locked = false;
@@ -480,10 +479,6 @@ static Player* FindPlayer(UINT id) {
     for (auto& p : g.players) if (id && p->id == id) return p.get();
     return nullptr;
 }
-static Player* FindPlayer(const std::wstring& path) {
-    for (auto& p : g.players) if (SamePath(p->path, path)) return p.get();
-    return nullptr;
-}
 
 // Timers por player: o id do player vai acima dos 8 bits do T_*, então um não cancela o do outro.
 static UINT_PTR PlayerTimer(const Player& p, UINT_PTR t) { return ((UINT_PTR)p.id << 8) | t; }
@@ -507,19 +502,23 @@ static std::vector<Monitor> EnumMonitors() {
     return mons;
 }
 
+static std::vector<bool> ReadyFlags() {
+    std::vector<bool> r;
+    for (auto& p : g.players) r.push_back(p->frameReady);
+    return r;
+}
 static bool AnyReady() {
     for (auto& p : g.players) if (p->frameReady) return true;
     return false;
 }
-static bool AllReady() {
-    for (auto& p : g.players) if (!p->frameReady) return false;
-    return true;
-}
-// Já dá para cobrir o desktop? O principal é obrigatório; os demais são esperados só até o limite
-// (depois disso, o monitor de quem faltar continua mostrando a imagem estática).
-static bool ReadyToShow() {
-    Player* p = FindPlayer(g.cfg.video[0]);
-    return p && p->frameReady && (!g.waitExtras || AllReady());
+// Já dá para cobrir o desktop? O 0x052C cria um WorkerW ainda sem pintura (preto), então todo monitor
+// precisa ter o que mostrar por cima. Quem falha ou estoura o T_LOAD_LIMIT sai de g.players, e por isso
+// a espera sempre termina. Depende só do estado atual: vale no logon e no reinício do Explorer.
+static bool ReadyToShow() { return AllReady(ReadyFlags()); }
+
+static int PlayerIndex(const std::wstring& path) {
+    for (size_t i = 0; i < g.players.size(); i++) if (SamePath(g.players[i]->path, path)) return (int)i;
+    return -1;
 }
 
 // ---------------------------------------------------------------- reprodução
@@ -622,9 +621,7 @@ static void CheckOcclusion() {
     ULONGLONG t0 = GetTickCount64();
     std::vector<int> playerOf; std::vector<bool> monCovered;
     for (const Monitor& m : EnumMonitors()) {
-        int idx = -1;
-        for (size_t i = 0; i < g.players.size(); i++) if (SamePath(g.players[i]->path, m.path)) idx = (int)i;
-        playerOf.push_back(idx); monCovered.push_back(MonitorCovered(m));
+        playerOf.push_back(PlayerIndex(m.path)); monCovered.push_back(MonitorCovered(m));
     }
     std::vector<bool> cov = CoveredPlayers(playerOf, monCovered, g.players.size());
     ULONGLONG dt = GetTickCount64() - t0;
@@ -761,8 +758,8 @@ static void CheckTaskView() {
 }
 
 // ---------------------------------------------------------------- composição
-// Cada monitor mostra a superfície do player dele. Monitor cujo player ainda não tem o 1º quadro fica
-// de fora: a janela é transparente ali e deixa ver a imagem estática.
+// Cada monitor mostra a superfície do player dele; enquanto esse player carrega (monitor recém-ligado),
+// a do principal. Sem nenhum dos dois, a janela fica transparente ali.
 static void BuildHost(App::Host& host, bool fade = true) {
     if (!g.dcomp || !host.hwnd || !AnyReady()) { host.Reset(); return; }
     // O alvo é reaproveitado: trocar só a raiz é atômico no Commit, então a entrada de um vídeo
@@ -775,10 +772,12 @@ static void BuildHost(App::Host& host, bool fade = true) {
 
     POINT origin{ 0, 0 }; ClientToScreen(host.hwnd, &origin);
     std::vector<Monitor> mons = EnumMonitors();
+    const std::vector<bool> ready = ReadyFlags();
     size_t shown = 0;
     for (const Monitor& mon : mons) {
-        const Player* p = FindPlayer(mon.path);
-        if (!p || !p->frameReady) continue;
+        int idx = ShownPlayer(PlayerIndex(mon.path), ready);
+        if (idx < 0) continue;
+        const Player* p = g.players[idx].get();
         const RECT& m = mon.rc;
         float mw = (float)(m.right - m.left), mh = (float)(m.bottom - m.top);
         ComPtr<IDCompositionVisual> holder, vid;
@@ -919,7 +918,7 @@ static bool TryAttach() {
     HWND parent = nullptr, after = nullptr;
     HWND defview = FindWindowExW(progman, nullptr, L"SHELLDLL_DefView", nullptr);
     if (defview && !g.snapshot) {
-        // Só mexemos no Progman quando já temos o 1º quadro (de todos, ou do principal passado o limite) E a ponte já foi composta pelo DWM
+        // Só mexemos no Progman quando já temos o 1º quadro de todos os vídeos E a ponte já foi composta pelo DWM
         // (3 vsyncs). Até lá o Windows mostra o papel de parede estático, idêntico ao 1º quadro.
         if (!ReadyToShow()) return false;
         if (!g.bridge) CreateBridge();
@@ -945,6 +944,7 @@ static bool TryAttach() {
         while ((w = FindWindowExW(nullptr, w, L"WorkerW", nullptr)))
             if (FindWindowExW(w, nullptr, L"SHELLDLL_DefView", nullptr)) { found = w; break; }
         if (!found) return false;   // Explorer ainda não criou os ícones
+        if (g.players.size() > 1 && !ReadyToShow()) return false;   // o 0x052C espera os outros vídeos
         DWORD_PTR r; SendMessageTimeoutW(progman, 0x052C, 0xD, 0x1, SMTO_NORMAL, 1000, &r);
         HWND behind = FindWindowExW(nullptr, found, L"WorkerW", nullptr);
         if (!behind) return false;
@@ -1081,18 +1081,17 @@ static bool CreateSwapChain(Player& p) {
 // Encerra o Media Engine do player. Eventos dele ainda na fila não acham mais o id e são ignorados.
 static void ReleaseEngine(Player& p) {
     KillTimer(g.ctl, PlayerTimer(p, T_EASE)); KillTimer(g.ctl, PlayerTimer(p, T_FIRSTFRAME));
+    KillTimer(g.ctl, PlayerTimer(p, T_LOAD_LIMIT));
     p.frameReady = false; p.playing = false; p.surface.Reset(); p.frameAttempts = 0;
     AcquireSRWLockExclusive(&R.lock);
     if (R.me && R.me.Get() == p.me.Get()) { R.playing = false; R.me.Reset(); R.sc.Reset(); }
     if (p.me) { p.me->Shutdown(); p.me.Reset(); p.mex.Reset(); }
     ReleaseSRWLockExclusive(&R.lock);
-    p.id = 0;
+    p.id = ++g.lastPlayerId;
 }
 
-// Cria o Media Engine do player e começa a abrir o arquivo; o 1º quadro chega em OnFrameAvailable.
+// Cria o Media Engine do player (que não tem nenhum) e começa a abrir o arquivo; o 1º quadro chega em OnFrameAvailable.
 static bool StartPlayer(Player& p) {
-    ReleaseEngine(p);
-    p.id = ++g.lastPlayerId;
     const bool main = IsMain(p);
     ComPtr<IMFMediaEngineClassFactory> fac;
     HRESULT hr = CoCreateInstance(CLSID_MFMediaEngineClassFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&fac));
@@ -1129,6 +1128,7 @@ static bool StartPlayer(Player& p) {
     BSTR src = SysAllocString(p.path.c_str());
     hr = p.me->SetSource(src);
     SysFreeString(src);
+    if (!main) SetTimer(g.ctl, PlayerTimer(p, T_LOAD_LIMIT), kLoadLimitMs, nullptr);
     Log("player %u: media engine criado, SetSource hr=0x%08lx (%ls)", p.id, hr, p.path.c_str());
     return SUCCEEDED(hr);
 }
@@ -1156,13 +1156,13 @@ static void LogPlayers(const std::vector<Monitor>& mons) {
 static bool SyncPlayers() {
     if (!g.d3d) return false;   // GPU indisponível: T_RETRY_MEDIA passa por aqui de novo
     auto add = [](const std::wstring& path) {
-        g.players.push_back(std::make_unique<Player>()); g.players.back()->path = path; return g.players.back().get();
+        g.players.push_back(std::make_unique<Player>());
+        g.players.back()->path = path; g.players.back()->id = ++g.lastPlayerId;
     };
     // O principal vem primeiro (aquecimento) e existe mesmo sem monitor; ele também decide se o
     // renderizador é o swapchain, do que depende haver mais de um player.
-    Player* mp = FindPlayer(g.cfg.video[0]);
-    if (!mp) mp = add(g.cfg.video[0]);
-    if (!mp->me && !StartPlayer(*mp)) return false;
+    if (g.players.empty()) add(g.cfg.video[0]);
+    if (!g.players[0]->me && !StartPlayer(*g.players[0])) return false;
 
     std::vector<Monitor> mons; std::vector<std::wstring> used;
     bool changed = false;
@@ -1173,27 +1173,28 @@ static bool SyncPlayers() {
         for (const Monitor& m : mons) perMon.push_back(m.path);
         GroupByPath(perMon, used);
         for (const std::wstring& path : used) {
-            Player* p = FindPlayer(path);
-            if (p && p->me) continue;
+            int idx = PlayerIndex(path);
+            if (idx >= 0 && g.players[idx]->me) continue;
             changed = true;
             DWORD fa = GetFileAttributesW(path.c_str());
-            const char* fail = fa == INVALID_FILE_ATTRIBUTES || (fa & FILE_ATTRIBUTE_DIRECTORY) ? "arquivo não encontrado" : nullptr;
-            if (!fail && !StartPlayer(p ? *p : *add(path))) fail = "não foi possível abrir";
-            if (fail) { MarkFailed(path, fail); again = true; break; }
+            if (fa == INVALID_FILE_ATTRIBUTES || (fa & FILE_ATTRIBUTE_DIRECTORY)) {
+                MarkFailed(path, "arquivo não encontrado"); again = true; break;
+            }
+            if (idx < 0) add(path);   // o engine nasce em StartExtras
         }
     }
 
-    // Sem monitor enumerado (troca em andamento) ninguém é liberado.
+    // Sem monitor enumerado (troca em andamento) só quem falhou é liberado.
     std::vector<std::unique_ptr<Player>> old;
-    for (size_t i = 0; !mons.empty() && i < g.players.size(); ) {
-        Player& p = *g.players[i];
-        bool keep = IsMain(p);
-        for (const std::wstring& path : used) keep = keep || SamePath(path, p.path);
-        if (keep) { i++; continue; }
+    for (size_t i = 1; i < g.players.size(); ) {
+        const std::wstring& path = g.players[i]->path;
+        if (mons.empty() ? !HasPath(g.failedVideos, path) : HasPath(used, path)) { i++; continue; }
         old.push_back(std::move(g.players[i])); g.players.erase(g.players.begin() + i);
         changed = true;
     }
     LogPlayers(mons);
+    // Os engines extras nascem numa mensagem à parte, para não atrasar o vídeo principal nem o anexo.
+    for (auto& p : g.players) if (!p->me) { PostMessageW(g.ctl, WM_APP_START_EXTRAS, 0, 0); break; }
 
     LayoutChild();
     if (changed) RebuildBridge();
@@ -1206,18 +1207,29 @@ static bool SyncPlayers() {
     return true;
 }
 
-// O 1º quadro do player está na superfície: mostra (ou espera os demais, se for o logon).
+// Vídeos extras em g.failedVideos: os monitores deles passam para o principal.
+static void DropFailed() { SyncPlayers(); CheckOcclusion(); ApplyState(); }
+
+static void StartExtras() {
+    if (!g.d3d) return;   // FullReinit chama SyncPlayers de novo
+    bool failed = false;
+    for (auto& p : g.players) {
+        if (p->me || IsMain(*p) || StartPlayer(*p)) continue;
+        MarkFailed(p->path, "não foi possível abrir"); failed = true;
+    }
+    if (failed) DropFailed();
+}
+
+// O 1º quadro do player está na superfície: mostra (ou, antes de anexar, espera os demais).
 static void OnPlayerReady(Player& p) {
     p.frameReady = true;
+    KillTimer(g.ctl, PlayerTimer(p, T_LOAD_LIMIT));
     if (g.snapshot) {
         // modo snapshot: janela própria em primeiro plano já criada; só monta e captura
         BuildVisualTree(); SetTimer(g.ctl, T_SNAPSHOT, 1200, nullptr);
         return;
     }
-    if (IsMain(p) && !g.attached && !AllReady()) {
-        g.waitExtras = true; SetTimer(g.ctl, T_EXTRAS_LIMIT, kExtrasLimitMs, nullptr);
-        Log("esperando os vídeos dos outros monitores (até %u ms)", kExtrasLimitMs);
-    }
+    if (!g.attached && !ReadyToShow()) Log("player %u: esperando os outros vídeos para anexar", p.id);
     if (g.attached) BuildVisualTree(IsMain(p));   // um extra que chega depois não refaz o fade do principal
     if (g.bridge) RebuildBridge(); else CreateBridge();
     ApplyState();
@@ -1265,19 +1277,29 @@ static void OnFrameAvailable(Player& p, const char* why) {
     OnPlayerReady(p);
 }
 
-// Pode liberar o player: quem chama não deve mais usar a referência.
+static void RetryMedia(const Player& p) { SetTimer(g.ctl, T_RETRY_MEDIA, p.mediaErrors > 3 ? 30000 : 3000, nullptr); }
+
+// Um vídeo extra não vai tocar. Libera o player: quem chama não deve mais usar a referência.
+static void FailExtra(Player& p, const char* why) {
+    // GPU perdida derruba todos os players: a culpa não é do arquivo, então vale a retentativa geral.
+    if (!g.d3d || FAILED(g.d3d->GetDeviceRemovedReason())) {
+        Log("player %u: %s, com a GPU perdida — recriando tudo", p.id, why);
+        RetryMedia(p); return;
+    }
+    MarkFailed(p.path, why);
+    DropFailed();
+}
+
+// Pode liberar o player (FailExtra).
 static void OnPlayerError(Player& p, DWORD code, DWORD hr) {
     p.mediaErrors++;
-    // GPU perdida derruba todos os players: a culpa não é do arquivo, então vale a retentativa geral.
-    bool gpuLost = !g.d3d || FAILED(g.d3d->GetDeviceRemovedReason());
-    if (!IsMain(p) && !gpuLost) {
+    if (!IsMain(p)) {
         Log("player %u: ERRO media engine: code=%lu hr=0x%08lx", p.id, code, hr);
-        MarkFailed(p.path, "erro do media engine");
-        SyncPlayers(); CheckOcclusion(); ApplyState();
+        FailExtra(p, "erro do media engine");
         return;
     }
     Log("player %u: ERRO media engine: code=%lu hr=0x%08lx — recriando tudo em %d s", p.id, code, hr, p.mediaErrors > 3 ? 30 : 3);
-    SetTimer(g.ctl, T_RETRY_MEDIA, p.mediaErrors > 3 ? 30000 : 3000, nullptr);
+    RetryMedia(p);
 }
 
 static void OnMediaEvent(UINT id, DWORD ev, DWORD p1, DWORD p2) {
@@ -1288,7 +1310,9 @@ static void OnMediaEvent(UINT id, DWORD ev, DWORD p1, DWORD p2) {
     case MF_MEDIA_ENGINE_EVENT_DURATIONCHANGE: Log("player %u: evt durationchange", id); break;
     case MF_MEDIA_ENGINE_EVENT_CANPLAY:        Log("player %u: evt canplay", id); break;
     case MF_MEDIA_ENGINE_EVENT_PLAYING:        if (!p->loggedPlaying) { p->loggedPlaying = true; Log("player %u: evt playing (1º quadro em movimento)", id); } break;
-    case MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA: Log("player %u: evt loadedmetadata", id); break;
+    case MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA: Log("player %u: evt loadedmetadata", id);
+        if (!IsMain(*p) && p->me && !p->me->HasVideo()) FailExtra(*p, "arquivo sem trilha de vídeo");
+        break;
     case MF_MEDIA_ENGINE_EVENT_LOADEDDATA:     Log("player %u: evt loadeddata", id); break;
     case MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY: Log("player %u: evt firstframeready", id); OnFrameAvailable(*p, "firstframe"); break;
     case MF_MEDIA_ENGINE_EVENT_FORMATCHANGE:   Log("player %u: evt formatchange", id); break;
@@ -1363,6 +1387,7 @@ static LRESULT CALLBACK CtlProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         Log("GPU removida/resetada (0x%08lx)", (unsigned long)w);
         FullReinit("dispositivo perdido");
         return 0;
+    case WM_APP_START_EXTRAS: StartExtras(); return 0;
     case WM_APP_TB_READY: CheckTaskView(); SendTaskbarState(); return 0;
     case WM_APP_ME_EVENT: OnMediaEvent((UINT)((ULONGLONG)w >> 32), (DWORD)w, (DWORD)(l & 0xFFFF), (DWORD)((ULONGLONG)l >> 32)); return 0;
 
@@ -1371,6 +1396,7 @@ static LRESULT CALLBACK CtlProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             Player* p = FindPlayer((UINT)(w >> 8));
             if (!p) { KillTimer(h, w); return 0; }
             if ((w & 0xFF) == T_FIRSTFRAME) { KillTimer(h, w); OnFrameAvailable(*p, "nova tentativa"); }
+            else if ((w & 0xFF) == T_LOAD_LIMIT) { KillTimer(h, w); if (!p->frameReady) FailExtra(*p, "sem 1º quadro dentro do limite"); }
             else if ((w & 0xFF) == T_EASE) {
                 double t = (GetTickCount64() - p->easeStart) / (double)std::max(1, g.cfg.easeInMs);
                 if (t >= 1.0) { SetPlaybackRateSafe(*p, 1.0); KillTimer(h, w); return 0; }
@@ -1404,11 +1430,6 @@ static LRESULT CALLBACK CtlProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             KillTimer(h, T_RELAYOUT);
             if (!SyncPlayers()) LayoutChild();
             CheckOcclusion();   // os monitores de cada player podem ter mudado
-            return 0;
-        case T_EXTRAS_LIMIT:
-            KillTimer(h, T_EXTRAS_LIMIT);
-            if (g.waitExtras && !AllReady()) Log("limite de espera atingido: segue sem os vídeos que faltam");
-            g.waitExtras = false; CreateBridge();
             return 0;
         case T_BRIDGE_OFF: KillTimer(h, T_BRIDGE_OFF); EnsureOrder(); DestroyBridge(); return 0;
         case T_REORDER: KillTimer(h, T_REORDER); EnsureOrder(); return 0;
@@ -1455,7 +1476,12 @@ static LRESULT CALLBACK CtlProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             else if (ps->PowerSetting == kGuidAcDcPowerSource) { g.onBattery = (v != 0); Log("fonte=%s", v ? "bateria" : "tomada"); }
             ApplyState();
         } else if (w == PBT_APMSUSPEND) { g.suspended = true; ApplyState(); }
-        else if (w == PBT_APMRESUMEAUTOMATIC || w == PBT_APMRESUMESUSPEND) { g.suspended = false; ApplyState(); }
+        else if (w == PBT_APMRESUMEAUTOMATIC || w == PBT_APMRESUMESUSPEND) {
+            g.suspended = false;
+            // o tempo dormindo não conta no limite de quem ainda carregava
+            for (auto& p : g.players) if (p->me && !p->frameReady && !IsMain(*p)) SetTimer(h, PlayerTimer(*p, T_LOAD_LIMIT), kLoadLimitMs, nullptr);
+            ApplyState();
+        }
         return TRUE;
 
     case WM_DISPLAYCHANGE: case WM_DPICHANGED:

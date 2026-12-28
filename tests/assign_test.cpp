@@ -67,6 +67,22 @@ int main() {
         CHECK((CoveredPlayers({}, {}, 2) == Bools{ false, false }));               // nenhum monitor enumerado
     }
 
+    // o que cada monitor mostra enquanto os players carregam ([0] = principal)
+    {
+        using Bools = std::vector<bool>;
+        CHECK(ShownPlayer(1, Bools{ true, true }) == 1);
+        CHECK(ShownPlayer(1, Bools{ true, false }) == 0);     // extra carregando: o principal cobre o monitor
+        CHECK(ShownPlayer(1, Bools{ false, true }) == 1);
+        CHECK(ShownPlayer(0, Bools{ false, true }) == -1);    // o principal não é substituído por um extra
+        CHECK(ShownPlayer(1, Bools{ false, false }) == -1);
+        CHECK(ShownPlayer(-1, Bools{ true }) == 0);           // monitor recém-ligado, ainda sem player
+        CHECK(ShownPlayer(-1, Bools{}) == -1);
+        CHECK(!AllReady(Bools{}));                            // sem player não há o que mostrar
+        CHECK(!AllReady(Bools{ true, false }));
+        CHECK(!AllReady(Bools{ false, true }));
+        CHECK(AllReady(Bools{ true, true }));
+    }
+
     if (g_failed) { printf("assign_test: %d falha(s)\n", g_failed); return 1; }
     printf("assign_test: ok\n");
     return 0;
