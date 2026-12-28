@@ -7,6 +7,10 @@ cd "$(dirname "$0")"
 CXX="${CXX:-x86_64-w64-mingw32-clang++}"
 COMMON="-std=c++17 -O2 -s -static -Wall -Wno-unknown-pragmas"
 
+# unit tests (run first: a failure stops the build)
+"$CXX" $COMMON -fno-exceptions -fno-rtti tests/assign_test.cpp -o tests/assign_test.exe
+tests/assign_test.exe
+
 # player
 "$CXX" $COMMON -municode -mwindows -fno-exceptions -fno-rtti \
   src/AerialWallpaper.cpp -o AerialWallpaper.exe \
