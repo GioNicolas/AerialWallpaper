@@ -125,6 +125,7 @@ static struct App {
 
     // modos de linha de comando
     bool snapshot = false; wchar_t snapshotPath[MAX_PATH] = L"";
+    POINT snapshotAt{ 0, 0 };          // --at X,Y em pixels físicos: monitor fotografado (0,0 = principal)
     bool hold = false;                 // nunca inicia o movimento (testes)
 
     HWND ctl = nullptr;                // janela controladora (top-level oculta)
@@ -497,8 +498,13 @@ static std::vector<Monitor> EnumMonitors() {
     std::vector<MonitorDesc> desc;
     for (const Monitor& m : mons) desc.push_back({ m.rc, m.primary });
     std::vector<int> slots = AssignSlots(desc);
-    bool single = !g.cfg.swapchain || g.snapshot;   // frame-server e --snapshot: só o principal
-    for (size_t i = 0; i < mons.size(); i++) mons[i].path = VideoForSlot(g.cfg.video, single ? 0 : slots[i], g.failedVideos);
+    if (g.snapshot) {   // --snapshot: todos mostram o vídeo do monitor fotografado
+        int shot = 0;
+        for (size_t i = 0; i < mons.size(); i++) if (PtInRect(&mons[i].rc, g.snapshotAt)) shot = slots[i];
+        slots.assign(slots.size(), shot);
+    }
+    // frame-server: um vídeo só, o principal
+    for (size_t i = 0; i < mons.size(); i++) mons[i].path = VideoForSlot(g.cfg.video, g.cfg.swapchain ? slots[i] : 0, g.failedVideos);
     return mons;
 }
 
@@ -1207,8 +1213,17 @@ static bool SyncPlayers() {
     return true;
 }
 
+// --snapshot: só fotografa quando o player do monitor pedido (e não o principal, provisório) tem o 1º quadro.
+static void SnapshotWhenReady() {
+    std::vector<Monitor> mons = EnumMonitors();
+    int idx = mons.empty() ? 0 : PlayerIndex(mons[0].path);
+    if (idx < 0 || !g.players[idx]->frameReady) return;
+    // janela própria em primeiro plano já criada; só monta e captura
+    BuildVisualTree(); SetTimer(g.ctl, T_SNAPSHOT, 1200, nullptr);
+}
+
 // Vídeos extras em g.failedVideos: os monitores deles passam para o principal.
-static void DropFailed() { SyncPlayers(); CheckOcclusion(); ApplyState(); }
+static void DropFailed() { SyncPlayers(); CheckOcclusion(); ApplyState(); if (g.snapshot) SnapshotWhenReady(); }
 
 static void StartExtras() {
     if (!g.d3d) return;   // FullReinit chama SyncPlayers de novo
@@ -1224,11 +1239,7 @@ static void StartExtras() {
 static void OnPlayerReady(Player& p) {
     p.frameReady = true;
     KillTimer(g.ctl, PlayerTimer(p, T_LOAD_LIMIT));
-    if (g.snapshot) {
-        // modo snapshot: janela própria em primeiro plano já criada; só monta e captura
-        BuildVisualTree(); SetTimer(g.ctl, T_SNAPSHOT, 1200, nullptr);
-        return;
-    }
+    if (g.snapshot) { SnapshotWhenReady(); return; }
     if (!g.attached && !ReadyToShow()) Log("player %u: esperando os outros vídeos para anexar", p.id);
     if (g.attached) BuildVisualTree(IsMain(p));   // um extra que chega depois não refaz o fade do principal
     if (g.bridge) RebuildBridge(); else CreateBridge();
@@ -1526,6 +1537,10 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR, int) {
             return o && PostMessageW(o, WM_WTSSESSION_CHANGE, code, 0) ? 0 : 2;
         }
         if (!_wcsicmp(argv[i], L"--snapshot") && i + 1 < argc) { g.snapshot = true; wcsncpy(g.snapshotPath, argv[++i], MAX_PATH - 1); }
+        if (!_wcsicmp(argv[i], L"--at") && i + 1 < argc) {
+            long x, y;
+            if (swscanf(argv[++i], L"%ld,%ld", &x, &y) == 2) g.snapshotAt = { x, y };
+        }
         if (!_wcsicmp(argv[i], L"--hold")) g.hold = true;
     }
 
@@ -1562,8 +1577,8 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR, int) {
     if (!SyncPlayers()) { Log("falha na inicialização do Media Engine"); return 1; }
 
     if (g.snapshot) {
-        // Janela própria, no topo, cobrindo o monitor principal: captura exatamente o que a GPU compõe.
-        MONITORINFO mi{ sizeof mi }; GetMonitorInfoW(MonitorFromPoint({ 0, 0 }, MONITOR_DEFAULTTOPRIMARY), &mi);
+        // Janela própria, no topo, cobrindo o monitor de --at (sem ele, o principal): captura exatamente o que a GPU compõe.
+        MONITORINFO mi{ sizeof mi }; GetMonitorInfoW(MonitorFromPoint(g.snapshotAt, MONITOR_DEFAULTTOPRIMARY), &mi);
         g.child = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
                                   kChildClass, L"", WS_POPUP | WS_VISIBLE, mi.rcMonitor.left, mi.rcMonitor.top,
                                   mi.rcMonitor.right - mi.rcMonitor.left, mi.rcMonitor.bottom - mi.rcMonitor.top,

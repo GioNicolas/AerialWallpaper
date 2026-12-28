@@ -92,6 +92,27 @@ done**. Instead, the lock screen is exactly the 1st frame and the video starts f
 `setup\elevated-setup.ps1` as administrator. It creates a restore point, backs up the key and sets
 `HKLM\SOFTWARE\Policies\Microsoft\Windows\System\DisableAcrylicBackgroundOnLogon=1`.
 
+## Multiple monitors
+
+`Video` plays on the **current primary monitor**. `Video2`, `Video3` … `Video8` play on the other monitors,
+ordered left to right, then top to bottom. A monitor without its own video (or whose file is missing or broken)
+plays `Video`.
+
+```ini
+Video=media\aerial.mp4
+Video2=media\monitor2.mp4
+```
+
+- The rule follows the **role, not the screen**: whichever monitor is primary shows `Video`. A laptop used
+  alone becomes the primary and shows `Video`, not `Video2`.
+- Monitors with the same file share one decoder. Each video pauses when all of its monitors are covered.
+- **Run `setup\install.ps1` again after changing monitors or videos.** It renders one static image per monitor
+  connected at that moment; until then, the image shown at boot may differ from the video. The player itself
+  never rewrites your wallpaper.
+- **Lock screen limitation:** Windows takes a single lock screen image, so it is always the 1st frame of the
+  primary monitor. On the other monitors there may be a visible jump when unlocking.
+- The `frameserver` renderer plays `Video` only.
+
 ## Video
 
 **No video is included.** Use any video you have the right to use. The project was built around
@@ -119,10 +140,10 @@ SDR sources only (HDR/PQ is refused).
    powershell -ExecutionPolicy Bypass -File setup\install.ps1
    ```
    No admin needed. It backs up your current wallpaper/lock screen settings to
-   `%LOCALAPPDATA%\AerialWallpaper\backup`, renders the 1st frame, sets it as wallpaper and lock screen,
-   and registers the `AerialWallpaper` logon task.
+   `%LOCALAPPDATA%\AerialWallpaper\backup`, renders the 1st frame for each monitor, sets it as that monitor's
+   wallpaper (the primary's also as lock screen), and registers the `AerialWallpaper` logon task.
 
-After changing the video, run `install.ps1` again to regenerate the 1st frame.
+After changing videos or monitors, run `install.ps1` again to regenerate the 1st frames.
 
 **Uninstall:** `powershell -ExecutionPolicy Bypass -File setup\uninstall.ps1`
 
@@ -130,7 +151,8 @@ After changing the video, run `install.ps1` again to regenerate the 1st frame.
 
 | Key | Default | Effect |
 |---|---|---|
-| `Video` | `media\aerial.mp4` | video to play |
+| `Video` | `media\aerial.mp4` | video of the primary monitor, and default for the others |
+| `Video2` … `Video8` | (empty) | videos of the other monitors (see *Multiple monitors*) |
 | `EaseInMs` | `1400` | ramp-up when the video is ready only after the desktop shows (0 = full speed) |
 | `FadeInMs` | `0` | opacity fade when attaching (not needed with identical frames) |
 | `RewindOnLock` | `1` | rewind on lock so unlock starts from the lock screen image |
@@ -146,7 +168,9 @@ After changing the video, run `install.ps1` again to regenerate the 1st frame.
 ```
 AerialWallpaper.exe                       start (single instance)
 AerialWallpaper.exe --quit                stop the running instance (restores the taskbar)
-AerialWallpaper.exe --snapshot x.bmp      write the 1st frame exactly as the player renders it
+AerialWallpaper.exe --snapshot x.bmp [--at X,Y]
+                                          write the 1st frame exactly as the player renders it, for the
+                                          monitor containing point X,Y (physical pixels; default: primary)
 AerialWallpaper.exe --simulate lock|unlock    test the lock cycle without locking
 ```
 
@@ -271,6 +295,27 @@ disso, a tela de bloqueio é exatamente o 1º quadro, e o vídeo parte dele.
 `setup\elevated-setup.ps1` como administrador. Ele cria um ponto de restauração, faz backup da chave e define
 `HKLM\SOFTWARE\Policies\Microsoft\Windows\System\DisableAcrylicBackgroundOnLogon=1`.
 
+## Vários monitores
+
+`Video` toca no **monitor principal do momento**. `Video2`, `Video3` … `Video8` tocam nos demais monitores,
+ordenados da esquerda para a direita e depois de cima para baixo. Um monitor sem vídeo próprio (ou com o arquivo
+ausente ou com defeito) toca o `Video`.
+
+```ini
+Video=media\aerial.mp4
+Video2=media\monitor2.mp4
+```
+
+- A regra segue o **papel, não a tela**: o monitor que for o principal mostra o `Video`. Um notebook usado
+  sozinho vira o principal e mostra o `Video`, não o `Video2`.
+- Monitores com o mesmo arquivo dividem um decodificador. Cada vídeo pausa quando todos os monitores dele estão cobertos.
+- **Rode o `setup\install.ps1` de novo depois de mudar as telas ou os vídeos.** Ele gera uma imagem estática por
+  monitor conectado naquele momento; até lá, a imagem do boot pode diferir do vídeo. O player nunca regrava o
+  seu papel de parede.
+- **Limitação da tela de bloqueio:** o Windows aceita uma imagem só, então ela é sempre o 1º quadro do monitor
+  principal. Nos outros monitores pode haver um salto visível ao desbloquear.
+- O renderizador `frameserver` toca só o `Video`.
+
 ## Vídeo
 
 **Nenhum vídeo é incluído.** Use qualquer vídeo que você tenha direito de usar. O projeto foi feito em torno
@@ -298,10 +343,10 @@ Só fontes SDR (HDR/PQ é recusado).
    powershell -ExecutionPolicy Bypass -File setup\install.ps1
    ```
    Não precisa de admin. Ele faz backup das configurações atuais de wallpaper e tela de bloqueio em
-   `%LOCALAPPDATA%\AerialWallpaper\backup`, renderiza o 1º quadro, define-o como wallpaper e tela de bloqueio e
-   registra a tarefa de logon `AerialWallpaper`.
+   `%LOCALAPPDATA%\AerialWallpaper\backup`, renderiza o 1º quadro de cada monitor, define-o como wallpaper daquele
+   monitor (o do principal também como tela de bloqueio) e registra a tarefa de logon `AerialWallpaper`.
 
-Depois de trocar o vídeo, rode o `install.ps1` de novo para regenerar o 1º quadro.
+Depois de trocar vídeos ou monitores, rode o `install.ps1` de novo para regenerar os primeiros quadros.
 
 **Desinstalar:** `powershell -ExecutionPolicy Bypass -File setup\uninstall.ps1`
 
@@ -309,7 +354,8 @@ Depois de trocar o vídeo, rode o `install.ps1` de novo para regenerar o 1º qua
 
 | Chave | Padrão | Efeito |
 |---|---|---|
-| `Video` | `media\aerial.mp4` | vídeo a tocar |
+| `Video` | `media\aerial.mp4` | vídeo do monitor principal e padrão dos demais |
+| `Video2` … `Video8` | (vazio) | vídeos dos outros monitores (veja *Vários monitores*) |
 | `EaseInMs` | `1400` | aceleração quando o vídeo só fica pronto depois de o desktop aparecer (0 = velocidade normal direto) |
 | `FadeInMs` | `0` | fade de opacidade ao anexar (desnecessário com quadros idênticos) |
 | `RewindOnLock` | `1` | rebobina ao bloquear, para o desbloqueio partir da imagem da tela de bloqueio |
@@ -325,7 +371,9 @@ Depois de trocar o vídeo, rode o `install.ps1` de novo para regenerar o 1º qua
 ```
 AerialWallpaper.exe                       inicia (instância única)
 AerialWallpaper.exe --quit                encerra a instância em execução (restaura a barra)
-AerialWallpaper.exe --snapshot x.bmp      grava o 1º quadro exatamente como o player o renderiza
+AerialWallpaper.exe --snapshot x.bmp [--at X,Y]
+                                          grava o 1º quadro exatamente como o player o renderiza, do monitor
+                                          que contém o ponto X,Y (pixels físicos; padrão: principal)
 AerialWallpaper.exe --simulate lock|unlock    testa o ciclo de bloqueio sem bloquear
 ```
 
