@@ -89,8 +89,8 @@ struct Config {
     wchar_t video[kMaxSlots][MAX_PATH] = {};   // [0] = Video (principal); [1..] = Video2.. (vazio = usa o [0])
     int  easeInMs          = 1400;  // aceleração ao começar/retomar
     int  fadeInMs          = 0;     // fade ao anexar (0 = troca instantânea; quadro é idêntico)
-    bool rewindOnLock      = true;
-    bool swapchain         = true;  // Renderer=swapchain (Media Engine apresenta direto) | frameserver (cópia por quadro)  // volta ao 1º quadro ao bloquear (= imagem da tela de bloqueio)
+    bool rewindOnLock      = true;  // volta ao 1º quadro ao bloquear (= imagem da tela de bloqueio)
+    bool swapchain         = true;  // Renderer=swapchain (Media Engine apresenta direto) | frameserver (cópia por quadro)
     bool pauseOnSaver      = true;  // pausa com Economia de Energia
     bool pauseOnBattery    = false; // pausa sempre que estiver na bateria
     bool pauseWhenCovered  = true;  // pausa com janela maximizada / tela cheia
@@ -900,7 +900,7 @@ static void LayoutChild() {
     if (!g.child || !g.progman) return;
     RECT pc; GetClientRect(g.progman, &pc);
     SetWindowPos(g.child, nullptr, 0, 0, pc.right, pc.bottom, SWP_NOZORDER | SWP_NOACTIVATE);
-    BuildVisualTree();
+    BuildVisualTree(false);   // já anexado: remontar não refaz o fade (não pisca)
 }
 
 static void EnsureOrder() {
@@ -1386,6 +1386,10 @@ static void SaveSnapshot() {
 }
 
 // ---------------------------------------------------------------- janela controladora
+// Vídeo extra descartado ganha outra chance ao voltar da suspensão ou desbloquear (decodificador instável,
+// unidade montada depois, logon saturado). Só há nova tentativa nesses eventos, então não há ciclo.
+static void RetryFailed() { if (!g.failedVideos.empty()) SetTimer(g.ctl, T_RELAYOUT, 700, nullptr); }
+
 static LRESULT CALLBACK CtlProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (m == g.msgTaskbarCreated && m) {
         Log("TaskbarCreated: Explorer reiniciou");
@@ -1439,6 +1443,7 @@ static LRESULT CALLBACK CtlProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             return 0;
         case T_RELAYOUT:
             KillTimer(h, T_RELAYOUT);
+            g.failedVideos.clear();   // extras descartados tentam de novo; o principal segue no monitor enquanto carregam
             if (!SyncPlayers()) LayoutChild();
             CheckOcclusion();   // os monitores de cada player podem ter mudado
             return 0;
@@ -1470,6 +1475,7 @@ static LRESULT CALLBACK CtlProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             g.inputDesk = InputDesktopIsOurs();
             if (!g.inputDesk) SetTimer(h, T_INPUTDESK, 30, nullptr);
             CheckOcclusion(); ApplyState();
+            RetryFailed();
             break;
         case WTS_CONSOLE_DISCONNECT: case WTS_REMOTE_DISCONNECT:
             g.inputDesk = false; ApplyState(); break;
@@ -1492,6 +1498,7 @@ static LRESULT CALLBACK CtlProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             // o tempo dormindo não conta no limite de quem ainda carregava
             for (auto& p : g.players) if (p->me && !p->frameReady && !IsMain(*p)) SetTimer(h, PlayerTimer(*p, T_LOAD_LIMIT), kLoadLimitMs, nullptr);
             ApplyState();
+            RetryFailed();
         }
         return TRUE;
 

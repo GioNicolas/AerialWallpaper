@@ -32,6 +32,15 @@ if (-not [IO.Path]::IsPathRooted($video)) { $video = Join-Path $App $video }
 if (-not (Test-Path $video)) {
     throw "video not found: $video`nPut a looping H.264 MP4 there (see tools\prepare-video.ps1 and the README)."
 }
+# Video2..Video8 are optional: a missing file only means that monitor shows the primary video
+foreach ($i in 2..8) {
+    $extra = (Get-IniValue "Video$i" '').Trim('"')
+    if (-not $extra) { continue }
+    if (-not [IO.Path]::IsPathRooted($extra)) { $extra = Join-Path $App $extra }
+    if (-not (Test-Path -LiteralPath $extra -PathType Leaf)) {
+        Write-Warning "Video$i not found: $extra (that monitor will show the primary video)"
+    }
+}
 $taskbar = (Get-IniValue 'TransparentTaskbar' '1') -ne '0'
 
 New-Item -ItemType Directory -Force $BackupDir | Out-Null
