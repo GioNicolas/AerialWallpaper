@@ -9,7 +9,7 @@ it is seamless from the lock screen, and it is so light you forget it is running
 It also replaces TranslucentTB with a **built-in transparent taskbar** in the same process.
 
 > Tested on Windows 11 25H2 (build 26200), Ryzen 7 5825U / Radeon, single 1080p monitor at 125 % scale.
-> It works on my machine; other setups (multiple monitors, NVIDIA/Intel, other builds) are untested.
+> It works on my machine; two monitors were tried on one other PC (see *Multiple monitors*); NVIDIA/Intel and other builds are untested.
 > Issues and PRs are welcome, but there is no support commitment.
 
 ## Highlights (measured)
@@ -113,6 +113,9 @@ Video2=media\monitor2.mp4
   primary monitor. On the other monitors there may be a visible jump when unlocking.
 - The `frameserver` renderer plays `Video` only.
 
+Guide: [one video per monitor](docs/guides/um-video-por-monitor.md). Measured cost: [measurements](docs/research/multi-monitor-medicoes.md) (both in Portuguese).
+
+
 ## Video
 
 **No video is included.** Use any video you have the right to use. The project was built around
@@ -212,7 +215,7 @@ desde a tela de bloqueio e tão leve que você esquece que ele está rodando.
 Ele também substitui o TranslucentTB com uma **barra de tarefas transparente embutida**, no mesmo processo.
 
 > Testado no Windows 11 25H2 (build 26200), Ryzen 7 5825U / Radeon, um monitor 1080p com escala de 125 %.
-> Funciona na minha máquina; outras configurações (vários monitores, NVIDIA/Intel, outros builds) não
+> Funciona na minha máquina; dois monitores foram testados em outro PC (veja *Vários monitores*); NVIDIA/Intel e outros builds não
 > foram testadas. Issues e PRs são bem-vindos, mas não há compromisso de suporte.
 
 ## Destaques (medidos)
@@ -315,6 +318,9 @@ Video2=media\monitor2.mp4
 - **Limitação da tela de bloqueio:** o Windows aceita uma imagem só, então ela é sempre o 1º quadro do monitor
   principal. Nos outros monitores pode haver um salto visível ao desbloquear.
 - O renderizador `frameserver` toca só o `Video`.
+
+Guia: [um vídeo por monitor](docs/guides/um-video-por-monitor.md). Consumo medido: [medições](docs/research/multi-monitor-medicoes.md).
+
 
 ## Vídeo
 
