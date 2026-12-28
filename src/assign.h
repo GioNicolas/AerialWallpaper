@@ -25,14 +25,38 @@ inline std::vector<int> AssignSlots(const std::vector<MonitorDesc>& mons) {
     return slots;
 }
 
-// Índice do player de cada monitor: caminhos iguais (sem diferenciar caixa, como no NTFS)
-// compartilham um player. "unique" recebe os caminhos distintos, na ordem em que aparecem.
+// Mesmo arquivo? Sem diferenciar caixa, como no NTFS.
+inline bool SamePath(const std::wstring& a, const std::wstring& b) {
+    return CompareStringOrdinal(a.c_str(), -1, b.c_str(), -1, TRUE) == CSTR_EQUAL;
+}
+
+// Vídeo de um slot. Sem vídeo próprio, ou com ele em "failed" (ausente ou com erro), usa o principal.
+inline std::wstring VideoForSlot(const wchar_t (&video)[kMaxSlots][MAX_PATH], int slot,
+                                 const std::vector<std::wstring>& failed) {
+    if (!video[slot][0]) return video[0];
+    for (const std::wstring& f : failed)
+        if (SamePath(f, video[slot])) return video[0];
+    return video[slot];
+}
+
+// Quais players estão cobertos: playerOf[i] é o player do monitor i (-1 = nenhum) e covered[i] diz se
+// o monitor i está coberto. Um player sem monitor conta como coberto (não há onde mostrá-lo); se
+// nenhum monitor foi enumerado, ninguém conta.
+inline std::vector<bool> CoveredPlayers(const std::vector<int>& playerOf, const std::vector<bool>& covered, size_t players) {
+    std::vector<bool> r(players, !playerOf.empty());
+    for (size_t i = 0; i < playerOf.size(); i++)
+        if (playerOf[i] >= 0 && !covered[i]) r[playerOf[i]] = false;
+    return r;
+}
+
+// Índice do player de cada monitor: caminhos iguais compartilham um player.
+// "unique" recebe os caminhos distintos, na ordem em que aparecem.
 inline std::vector<int> GroupByPath(const std::vector<std::wstring>& perMonitor, std::vector<std::wstring>& unique) {
     unique.clear();
     std::vector<int> players;
     for (const std::wstring& path : perMonitor) {
         size_t i = 0;
-        while (i < unique.size() && CompareStringOrdinal(unique[i].c_str(), -1, path.c_str(), -1, TRUE) != CSTR_EQUAL) i++;
+        while (i < unique.size() && !SamePath(unique[i], path)) i++;
         if (i == unique.size()) unique.push_back(path);
         players.push_back((int)i);
     }

@@ -43,6 +43,30 @@ int main() {
         CHECK(unique.size() == 1);
     }
 
+    // vídeo de cada slot: vazio, repetido, ausente/com erro
+    {
+        static wchar_t video[kMaxSlots][MAX_PATH] = { L"C:\\m\\a.mp4", L"C:\\m\\b.mp4", L"", L"C:\\m\\c.mp4" };
+        CHECK(VideoForSlot(video, 0, {}) == video[0]);
+        CHECK(VideoForSlot(video, 1, {}) == video[1]);
+        CHECK(VideoForSlot(video, 2, {}) == video[0]);               // Video3 não configurado
+        CHECK(VideoForSlot(video, 3, {}) == video[3]);
+        CHECK(VideoForSlot(video, 1, { L"c:\\M\\B.mp4" }) == video[0]);  // falhou: usa o principal
+        CHECK(VideoForSlot(video, 3, { L"C:\\m\\b.mp4" }) == video[3]);  // a falha de um não afeta o outro
+        CHECK(VideoForSlot(video, 0, { video[0] }) == video[0]);     // o principal não tem substituto
+    }
+
+    // player coberto = todos os monitores dele cobertos
+    {
+        using Bools = std::vector<bool>;
+        CHECK((CoveredPlayers({ 0, 1 }, { true, false }, 2) == Bools{ true, false }));
+        CHECK((CoveredPlayers({ 0, 1 }, { true, true }, 2) == Bools{ true, true }));
+        CHECK((CoveredPlayers({ 0, 0 }, { true, false }, 1) == Bools{ false }));   // compartilhado: um visível basta
+        CHECK((CoveredPlayers({ 0, 0 }, { true, true }, 1) == Bools{ true }));
+        CHECK((CoveredPlayers({ 0 }, { false }, 2) == Bools{ false, true }));      // sem monitor: nada a mostrar
+        CHECK((CoveredPlayers({ 0, -1 }, { true, false }, 1) == Bools{ true }));   // monitor ainda sem player
+        CHECK((CoveredPlayers({}, {}, 2) == Bools{ false, false }));               // nenhum monitor enumerado
+    }
+
     if (g_failed) { printf("assign_test: %d falha(s)\n", g_failed); return 1; }
     printf("assign_test: ok\n");
     return 0;
