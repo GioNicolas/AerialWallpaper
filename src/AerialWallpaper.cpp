@@ -599,7 +599,11 @@ static bool IsCoveringWindow(HWND h, const RECT& work, const RECT& mon) {
     // Janela maximizada cobre a área de trabalho; tela cheia cobre o monitor inteiro.
     bool coversWork = r.left <= work.left && r.top <= work.top && r.right >= work.right && r.bottom >= work.bottom;
     bool coversMon  = r.left <= mon.left && r.top <= mon.top && r.right >= mon.right && r.bottom >= mon.bottom;
-    return coversWork || coversMon || (IsZoomed(h) && r.left <= work.left + 8 && r.right >= work.right - 8);
+    // A folga vale só para a janela maximizada NESTE monitor: com monitores empilhados, a do vizinho
+    // tem a mesma faixa horizontal.
+    LONG cy = r.top + (r.bottom - r.top) / 2;
+    bool zoomedHere = IsZoomed(h) && cy >= mon.top && cy < mon.bottom && r.left <= work.left + 8 && r.right >= work.right - 8;
+    return coversWork || coversMon || zoomedHere;
 }
 
 static bool MonitorCovered(const Monitor& m) {
