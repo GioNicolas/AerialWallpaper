@@ -1523,6 +1523,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR, int) {
     GetModuleFileNameW(nullptr, g.dir, MAX_PATH);
     if (wchar_t* s = wcsrchr(g.dir, L'\\')) *s = 0;
 
+    const wchar_t* badAt = nullptr;   // vai para o log quando ele abrir
     int argc = 0; wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     for (int i = 1; i < argc; i++) {
         if (!_wcsicmp(argv[i], L"--quit")) {
@@ -1540,6 +1541,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR, int) {
         if (!_wcsicmp(argv[i], L"--at") && i + 1 < argc) {
             long x, y;
             if (swscanf(argv[++i], L"%ld,%ld", &x, &y) == 2) g.snapshotAt = { x, y };
+            else badAt = argv[i];
         }
         if (!_wcsicmp(argv[i], L"--hold")) g.hold = true;
     }
@@ -1558,6 +1560,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR, int) {
     InitLogonTime();
     OpenLog();
     Log("início pid=%lu (snapshot=%d hold=%d)", GetCurrentProcessId(), g.snapshot, g.hold);
+    if (badAt) Log("--at inválido (%ls; esperado X,Y): usando o monitor principal", badAt);
 
     if (!g.snapshot) StartWarmup();
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);

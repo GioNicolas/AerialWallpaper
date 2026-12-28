@@ -24,9 +24,14 @@ if (Test-Path $json) {
     try {
         . (Join-Path $PSScriptRoot 'desktop-wallpaper.ps1')
         $saved = Get-Content -Raw -Encoding UTF8 $json | ConvertFrom-Json
-        [Aerial.DesktopWallpaper]::SetPosition([int]$saved.position)
+        try { [Aerial.DesktopWallpaper]::SetPosition([int]$saved.position) }
+        catch { Write-Warning "wallpaper position not restored: $($_.Exception.Message)" }
         foreach ($m in $saved.monitors) {
-            if (-not $m.path -or -not (Test-Path -LiteralPath $m.path)) { continue }
+            if (-not $m.path) { continue }   # solid color: already restored above
+            if (-not (Test-Path -LiteralPath $m.path)) {
+                Write-Warning "wallpaper not restored on $($m.id): file not found: $($m.path)"
+                continue
+            }
             try { [Aerial.DesktopWallpaper]::SetWallpaper($m.id, $m.path) }
             catch { Write-Warning "wallpaper not restored on $($m.id): $($_.Exception.Message)" }
         }

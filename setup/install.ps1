@@ -39,30 +39,48 @@ New-Item -ItemType Directory -Force $BackupDir | Out-Null
 
 # ---------- backup of the current state (first install only: reinstalling keeps the original)
 # Per-monitor wallpapers. A registry backup without this file means an older version already replaced the
-# wallpaper, so the current one is ours and must not be recorded as the original.
+# wallpaper, so the current one is ours and must not be recorded as the original. When the file exists, only
+# monitors it does not know yet are added. A failure stops here, before anything is modified.
 $json = Join-Path $BackupDir 'wallpapers.json'
-if (-not (Test-Path $json) -and -not (Test-Path (Join-Path $BackupDir 'HKCU_ControlPanel_Desktop.reg'))) {
+$hasJson = Test-Path $json
+if ($hasJson -or -not (Test-Path (Join-Path $BackupDir 'HKCU_ControlPanel_Desktop.reg'))) {
     try {
         $themes = Join-Path $env:APPDATA 'Microsoft\Windows\Themes\'
-        $n = 0
-        $saved = @(foreach ($m in [Aerial.DesktopWallpaper]::GetMonitors()) {
-            $n++
+        $old = $null
+        $entries = @()
+        if ($hasJson) {
+            $old = Get-Content -Raw -Encoding UTF8 $json -ErrorAction Stop | ConvertFrom-Json
+            $entries = @($old.monitors)
+        }
+        $known = @($entries | ForEach-Object { $_.id })
+        $current = @([Aerial.DesktopWallpaper]::GetMonitors())
+        if (-not $current.Count) { throw 'Windows reported no monitor' }
+        $added = 0
+        foreach ($m in $current) {
+            if ($known -contains $m.Id) { continue }
             $path = $m.Path
+            if ($hasJson -and $path -and [IO.Path]::GetFileName($path) -like 'first-frame*.png') { continue }   # ours
             # files under Themes are Windows' own cache and get overwritten: keep a copy
             if ($path -and $path.StartsWith($themes, [StringComparison]::OrdinalIgnoreCase) -and (Test-Path -LiteralPath $path)) {
                 $ext = [IO.Path]::GetExtension($path)
                 if (-not $ext) { $ext = '.jpg' }
-                $copy = Join-Path $BackupDir "wallpaper-$n$ext"
+                $copy = Join-Path $BackupDir "wallpaper-$($entries.Count + 1)$ext"
                 Copy-Item -LiteralPath $path $copy -Force -ErrorAction Stop
                 $path = $copy
             }
-            @{ id = $m.Id; path = $path }
-        })
-        if ($saved.Count) {
-            @{ position = [Aerial.DesktopWallpaper]::GetPosition(); monitors = $saved } |
-                ConvertTo-Json -Depth 3 | Set-Content -Encoding UTF8 $json -ErrorAction Stop
+            $entries += @{ id = $m.Id; path = $path }
+            $added++
         }
-    } catch { Write-Warning "per-monitor wallpaper backup failed: $($_.Exception.Message)" }
+        if ($added) {
+            $position = if ($hasJson) { $old.position } else { [Aerial.DesktopWallpaper]::GetPosition() }
+            # written aside and then renamed: a truncated file never counts as a backup
+            $tmpJson = "$json.tmp"
+            @{ position = $position; monitors = $entries } |
+                ConvertTo-Json -Depth 3 | Set-Content -Encoding UTF8 $tmpJson -ErrorAction Stop
+            if ($hasJson) { [IO.File]::Replace($tmpJson, $json, [NullString]::Value) }
+            else { Move-Item -LiteralPath $tmpJson $json -ErrorAction Stop }
+        }
+    } catch { throw "wallpaper backup failed, nothing was changed ($json): $($_.Exception.Message)" }
 }
 function Backup-Reg($key, $name) {
     $f = Join-Path $BackupDir $name
